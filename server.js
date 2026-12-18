@@ -83,7 +83,7 @@ if (process.env.TRUST_PROXY === "1") {
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: isProduction ? { rejectUnauthorized: true } : undefined,
+  ssl: isProduction ? { rejectUnauthorized: false } : undefined,
 });
 const PgSessionStore = connectPgSimple(session);
 const sessionStore = new PgSessionStore({
