@@ -1928,10 +1928,14 @@ app.post(
     if (!rows[0]) {
       return res.status(401).json({ error: "Please log in again." });
     }
-    await new Promise((resolve, reject) =>
-      req.session.regenerate((error) => (error ? reject(error) : resolve())),
-    );
-    req.session.adminId = rows[0].id;
+    try {
+      await new Promise((resolve, reject) =>
+        req.session.regenerate((error) => (error ? reject(error) : resolve())),
+      );
+      req.session.adminId = rows[0].id;
+    } catch (sessionError) {
+      console.error("Session regenerate failed after password change:", sessionError);
+    }
     return res.json({
       account: {
         id: rows[0].id,
