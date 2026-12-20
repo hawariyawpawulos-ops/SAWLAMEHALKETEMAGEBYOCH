@@ -845,7 +845,7 @@
     const fallback = dashboard.querySelector("[data-profile-photo-fallback]");
     const trigger = dashboard.querySelector(".profile-menu-trigger");
     let triggerPhoto = trigger?.querySelector("[data-profile-trigger-photo]");
-    const officeImage = "assets/images/sawula_build.jpg";
+    const officeImage = "assets/profiles image/default.jpg";
     if (trigger && !triggerPhoto) {
       triggerPhoto = document.createElement("img");
       triggerPhoto.dataset.profileTriggerPhoto = "";

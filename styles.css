@@ -834,6 +834,18 @@ footer .copy {
   font-size: 13px;
 }
 
+.dev-info {
+  margin-top: 10px;
+  text-align: center;
+  font-size: 13px;
+  color: #cbd8cf;
+  line-height: 1.5;
+}
+
+.dev-info strong {
+  color: #fff;
+}
+
 .modal {
   position: fixed;
   z-index: 100;
@@ -878,8 +890,8 @@ footer .copy {
 }
 
 .admin-dashboard {
-  min-height: calc(100vh - 118px);
-  min-height: calc(100dvh - 118px);
+  min-height: 100vh;
+  min-height: 100dvh;
   padding: clamp(32px, 5vw, 60px) 0;
   background: var(--bg);
 }
@@ -912,8 +924,8 @@ body.service-page-mode > section {
 
 
 .role-dashboard {
-  min-height: calc(100vh - 118px);
-  min-height: calc(100dvh - 118px);
+  min-height: 100vh;
+  min-height: 100dvh;
   padding: clamp(32px, 5vw, 60px) 0;
   background: var(--bg);
 }
@@ -2054,17 +2066,15 @@ body.admin-mode > header nav {
 }
 
 body.admin-mode .dashboard-menu {
-  position: fixed;
+  position: relative;
   z-index: 900;
-  top: var(--dashboard-controls-top, 132px);
   left: 16px;
 }
 
 body.admin-mode .profile-menu {
-  position: fixed;
+  position: relative;
   z-index: 900;
-  top: var(--dashboard-controls-top, 132px);
-  right: 16px;
+  margin-left: auto;
 }
 
 body.admin-mode .role-heading,
