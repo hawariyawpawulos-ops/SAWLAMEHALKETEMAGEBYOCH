@@ -758,6 +758,12 @@ async function initializeDatabase() {
     "ALTER TABLE admin_accounts ADD COLUMN IF NOT EXISTS employee_id VARCHAR(32)",
   );
   await pool.query(
+    "ALTER TABLE taxpayers ADD COLUMN IF NOT EXISTS profile_photo_data BYTEA",
+  );
+  await pool.query(
+    "ALTER TABLE taxpayers ADD COLUMN IF NOT EXISTS profile_photo_mime VARCHAR(64)",
+  );
+  await pool.query(
     "UPDATE admin_accounts SET role = 'system_administrator' WHERE LOWER(username) = 'admin'",
   );
   await pool.query(
@@ -5522,7 +5528,8 @@ app.get(
   asyncRoute(async (req, res) => {
     const taxpayerResult = await pool.query(
       `SELECT organization_name, owner_name, tin_number, license_number,
-              tax_category, phone, kebele, address, photo_path
+              tax_category, phone, kebele, address, photo_path,
+               profile_photo_data, profile_photo_mime
        FROM taxpayers
        WHERE id = $1`,
       [req.taxpayer.id],
@@ -5595,16 +5602,20 @@ app.get(
       timeStyle: "short",
       timeZone: "Africa/Addis_Ababa",
     }).format(issuedAt);
-    const photoPath =
-      typeof taxpayer.photo_path === "string" &&
-      taxpayer.photo_path.startsWith("/uploads/") &&
-      path.basename(taxpayer.photo_path) ===
-        taxpayer.photo_path.slice("/uploads/".length)
-        ? taxpayer.photo_path
-        : null;
-    const taxpayerPhoto = photoPath
-      ? `<img src="${escapeHtml(photoPath)}" alt="Taxpayer profile photo">`
-      : `<span class="photo-placeholder">Photo unavailable</span>`;
+    const taxpayerPhoto = taxpayer.profile_photo_data
+      ? `<img src="data:${escapeHtml(taxpayer.profile_photo_mime || "image/jpeg")};base64,${Buffer.from(taxpayer.profile_photo_data).toString("base64")}" alt="Taxpayer profile photo">`
+      : (() => {
+          const photoPath =
+            typeof taxpayer.photo_path === "string" &&
+            taxpayer.photo_path.startsWith("/uploads/") &&
+            path.basename(taxpayer.photo_path) ===
+              taxpayer.photo_path.slice("/uploads/".length)
+              ? taxpayer.photo_path
+              : null;
+          return photoPath
+            ? `<img src="${escapeHtml(photoPath)}" alt="Taxpayer profile photo">`
+            : `<span class="photo-placeholder">Photo unavailable</span>`;
+        })();
     const totalPayable =
       Number(assessment.total_tax_payable || 0) + balanceState.penaltyAmount;
     const periodLabel =
@@ -5940,3 +5951,5 @@ if (require.main === module) {
 }
 
 module.exports = { app, initializeDatabase, pool };
+
+

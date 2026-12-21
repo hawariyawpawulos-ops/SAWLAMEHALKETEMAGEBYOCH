@@ -112,6 +112,8 @@ CREATE TABLE IF NOT EXISTS taxpayers (
   tax_category VARCHAR(100) NOT NULL,
   address TEXT,
   photo_path VARCHAR(255),
+  profile_photo_data BYTEA,
+  profile_photo_mime VARCHAR(64),
   tin_document_path VARCHAR(255),
   fayda_document_path VARCHAR(255),
   kebele_document_path VARCHAR(255),
