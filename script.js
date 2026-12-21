@@ -669,6 +669,335 @@
       </form>`;
   }
 
+  async function openAdminProfileModal() {
+    if (!currentAdmin) return;
+    let account = currentAdmin;
+    try {
+      const result = await apiRequest("/api/auth/profile");
+      if (result.account) {
+        account = result.account;
+        currentAdmin = account;
+      }
+    } catch (error) {
+      showToast(error.message);
+      return;
+    }
+
+    passwordChangeRequired = false;
+    modal.classList.remove("is-required");
+    modal.classList.add("modal-wide");
+    $("#closeModal").hidden = false;
+    modalTitle.textContent = "Admin information";
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+
+    const renderProfileModal = (profileData, startInEditMode = false) => {
+      const container = document.createElement("div");
+      container.className = "admin-profile-modal";
+
+      const header = document.createElement("div");
+      header.className = "admin-profile-header";
+
+      const photoWrap = document.createElement("div");
+      photoWrap.className = "admin-profile-avatar-wrap";
+      const avatar = document.createElement("img");
+      avatar.className = "admin-profile-avatar";
+      avatar.dataset.adminModalPhoto = "";
+      avatar.src = profileData.profile_photo || "assets/profiles image/default.jpg";
+      avatar.alt = profileData.full_name || profileData.username;
+
+      const changePhotoBtn = document.createElement("button");
+      changePhotoBtn.type = "button";
+      changePhotoBtn.className = "chip";
+      changePhotoBtn.textContent = "Change photo";
+      changePhotoBtn.addEventListener("click", () => {
+        const input = $("#adminDashboard [data-profile-photo-input]");
+        if (input) input.click();
+      });
+      photoWrap.append(avatar, changePhotoBtn);
+
+      const summary = document.createElement("div");
+      summary.className = "admin-profile-summary";
+      const nameHeading = document.createElement("h4");
+      nameHeading.textContent = profileData.full_name || profileData.username;
+      const metaRow = document.createElement("div");
+      metaRow.className = "admin-profile-badges";
+
+      const roleBadge = document.createElement("span");
+      roleBadge.className = "publication-badge";
+      roleBadge.textContent = roleLabel(profileData.role);
+      const idBadge = document.createElement("span");
+      idBadge.className = "admin-profile-meta-pill";
+      idBadge.textContent = profileData.employee_id || "No Employee ID";
+      const statusBadge = document.createElement("span");
+      statusBadge.className = "admin-profile-meta-pill";
+      statusBadge.textContent = profileData.is_active === false ? "Inactive" : "Active";
+      metaRow.append(roleBadge, idBadge, statusBadge);
+
+      const usernameLine = document.createElement("p");
+      usernameLine.className = "admin-profile-username";
+      usernameLine.textContent = `@${profileData.username}`;
+      summary.append(nameHeading, usernameLine, metaRow);
+
+      header.append(photoWrap, summary);
+      container.append(header);
+
+      const viewPanel = document.createElement("div");
+      viewPanel.id = "adminProfileView";
+      viewPanel.hidden = startInEditMode;
+
+      const infoGrid = document.createElement("dl");
+      infoGrid.className = "admin-profile-grid";
+      const fields = [
+        ["Full name", profileData.full_name || "Not set"],
+        ["Username", profileData.username || "—"],
+        ["Role", roleLabel(profileData.role)],
+        ["Employee ID", profileData.employee_id || "Not set"],
+        ["Department", profileData.department || "Not set"],
+        ["Phone number", profileData.phone || "Not set"],
+        ["Email address", profileData.email || "Not set"],
+        ["Gender", profileData.gender || "Not set"],
+        ["Date of birth", profileData.date_of_birth || "Not set"],
+        ["Account status", profileData.is_active === false ? "Inactive" : "Active"],
+        ["Last login", formatDate(profileData.last_login_at)],
+        ["Account created", formatDate(profileData.created_at)],
+      ];
+      fields.forEach(([labelText, valueText]) => {
+        const item = document.createElement("div");
+        item.className = "admin-profile-field";
+        const dt = document.createElement("dt");
+        dt.textContent = labelText;
+        const dd = document.createElement("dd");
+        dd.textContent = valueText;
+        item.append(dt, dd);
+        infoGrid.append(item);
+      });
+      viewPanel.append(infoGrid);
+
+      const viewActions = document.createElement("div");
+      viewActions.className = "service-detail-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn";
+      editBtn.textContent = "Edit information";
+
+      const idCardBtn = document.createElement("button");
+      idCardBtn.type = "button";
+      idCardBtn.className = "btn btn-secondary";
+      idCardBtn.textContent = "View ID card";
+      idCardBtn.addEventListener("click", () => {
+        window.open(
+          localizedDocumentUrl(
+            `/api/admin/accounts/${encodeURIComponent(profileData.id)}/id-card`,
+          ),
+          "_blank",
+          "noopener,noreferrer",
+        );
+      });
+
+      const passwordBtn = document.createElement("button");
+      passwordBtn.type = "button";
+      passwordBtn.className = "btn btn-secondary";
+      passwordBtn.textContent = "Change password";
+      passwordBtn.addEventListener("click", () => {
+        modal.classList.remove("modal-wide");
+        openSelfPasswordChange();
+      });
+
+      viewActions.append(editBtn, idCardBtn, passwordBtn);
+      viewPanel.append(viewActions);
+
+      const form = document.createElement("form");
+      form.id = "adminProfileEditForm";
+      form.className = "admin-profile-form";
+      form.hidden = !startInEditMode;
+
+      const formGrid = document.createElement("div");
+      formGrid.className = "admin-profile-form-grid";
+
+      const makeInputField = (id, name, labelText, value, options = {}) => {
+        const wrap = document.createElement("div");
+        const label = document.createElement("label");
+        label.htmlFor = id;
+        label.textContent = labelText;
+        const input = document.createElement("input");
+        input.id = id;
+        input.name = name;
+        input.type = options.type || "text";
+        input.value = value || "";
+        if (options.required) input.required = true;
+        if (options.maxLength) input.maxLength = options.maxLength;
+        if (options.max) input.max = options.max;
+        if (options.placeholder) input.placeholder = options.placeholder;
+        if (options.autocomplete) input.autocomplete = options.autocomplete;
+        wrap.append(label, input);
+        return { wrap, input };
+      };
+
+      const fullNameField = makeInputField(
+        "adminProfileFullName",
+        "fullName",
+        "Full name",
+        profileData.full_name,
+        { required: true, maxLength: 120, autocomplete: "name", placeholder: "Full name" },
+      );
+      const usernameField = makeInputField(
+        "adminProfileUsername",
+        "username",
+        "Username",
+        profileData.username,
+        { required: true, maxLength: 32, autocomplete: "username", placeholder: "3–32 characters" },
+      );
+      const employeeIdField = makeInputField(
+        "adminProfileEmployeeId",
+        "employeeId",
+        "Employee ID",
+        profileData.employee_id,
+        { maxLength: 32, placeholder: "e.g. GSZ-ADM-0001" },
+      );
+      const departmentField = makeInputField(
+        "adminProfileDepartment",
+        "department",
+        "Department",
+        profileData.department,
+        { maxLength: 120, placeholder: "Department or office" },
+      );
+      const phoneField = makeInputField(
+        "adminProfilePhone",
+        "phone",
+        "Phone number",
+        profileData.phone,
+        { type: "tel", maxLength: 32, autocomplete: "tel", placeholder: "+251 ..." },
+      );
+      const emailField = makeInputField(
+        "adminProfileEmail",
+        "email",
+        "Email address",
+        profileData.email,
+        { type: "email", maxLength: 160, autocomplete: "email", placeholder: "name@example.com" },
+      );
+
+      const genderWrap = document.createElement("div");
+      const genderLabel = document.createElement("label");
+      genderLabel.htmlFor = "adminProfileGender";
+      genderLabel.textContent = "Gender";
+      const genderSelect = document.createElement("select");
+      genderSelect.id = "adminProfileGender";
+      genderSelect.name = "gender";
+      [["", "Select gender"], ["Female", "Female"], ["Male", "Male"], ["Other", "Other"]].forEach(
+        ([val, text]) => {
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = text;
+          opt.selected = (profileData.gender || "") === val;
+          genderSelect.append(opt);
+        },
+      );
+      genderWrap.append(genderLabel, genderSelect);
+
+      const dobField = makeInputField(
+        "adminProfileDob",
+        "dateOfBirth",
+        "Date of birth",
+        profileData.date_of_birth,
+        { type: "date", max: todayIso },
+      );
+
+      formGrid.append(
+        fullNameField.wrap,
+        usernameField.wrap,
+        employeeIdField.wrap,
+        departmentField.wrap,
+        phoneField.wrap,
+        emailField.wrap,
+        genderWrap,
+        dobField.wrap,
+      );
+
+      const errorBox = document.createElement("p");
+      errorBox.className = "form-error";
+      errorBox.id = "authError";
+      errorBox.setAttribute("role", "alert");
+      errorBox.hidden = true;
+
+      const formActions = document.createElement("div");
+      formActions.className = "service-detail-actions";
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "submit";
+      saveBtn.className = "btn";
+      saveBtn.textContent = "Save changes";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-secondary";
+      cancelBtn.textContent = "Cancel";
+      formActions.append(saveBtn, cancelBtn);
+
+      form.append(formGrid, errorBox, formActions);
+
+      editBtn.addEventListener("click", () => {
+        viewPanel.hidden = true;
+        form.hidden = false;
+        setAuthError("");
+        fullNameField.input.focus();
+      });
+
+      cancelBtn.addEventListener("click", () => {
+        form.hidden = true;
+        viewPanel.hidden = false;
+        setAuthError("");
+      });
+
+      form.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        setAuthError("");
+        saveBtn.disabled = true;
+        try {
+          const updated = await apiRequest("/api/auth/profile", {
+            method: "PUT",
+            body: JSON.stringify({
+              fullName: fullNameField.input.value,
+              username: usernameField.input.value,
+              employeeId: employeeIdField.input.value,
+              department: departmentField.input.value,
+              phone: phoneField.input.value,
+              email: emailField.input.value,
+              gender: genderSelect.value,
+              dateOfBirth: dobField.input.value,
+            }),
+          });
+          currentAdmin = updated.account;
+          const adminDash = $("#adminDashboard");
+          updateProfileMenu(
+            adminDash,
+            currentAdmin.full_name || currentAdmin.username,
+            currentAdmin.role,
+            currentAdmin.profile_photo,
+          );
+          updateDashboardMenu(
+            adminDash,
+            currentAdmin.full_name || currentAdmin.username,
+          );
+          renderProfileModal(currentAdmin, false);
+          if (!adminDash.hidden) {
+            loadAdminDashboard().catch((err) => showToast(err.message));
+          }
+          showToast("Admin information updated.");
+        } catch (error) {
+          setAuthError(error.message);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+
+      container.append(viewPanel, form);
+      modalBody.replaceChildren(container);
+    };
+
+    renderProfileModal(account, false);
+    modal.classList.add("on");
+  }
+
   function requirePasswordChange() {
     passwordChangeRequired = true;
     modal.classList.add("is-required", "on");
@@ -870,6 +1199,10 @@
             body: formData,
           });
           currentAdmin.profile_photo = result.profile_photo;
+          const modalPhoto = modalBody.querySelector("[data-admin-modal-photo]");
+          if (modalPhoto) {
+            modalPhoto.src = result.profile_photo || "assets/profiles image/default.jpg";
+          }
           if (currentAdmin.role === "manager") {
             updateHeadOfCenterPhoto(result.profile_photo);
           }
@@ -4431,6 +4764,11 @@
   };
   $("#newAdminRole").addEventListener("change", (event) => {
     $("#usernamePreview").textContent = `${rolePrefix[event.target.value]}1`;
+  });
+
+  $("#adminProfileInfo").addEventListener("click", (event) => {
+    event.currentTarget.closest(".profile-menu").open = false;
+    openAdminProfileModal();
   });
 
   $("#adminChangePassword").addEventListener("click", (event) => {

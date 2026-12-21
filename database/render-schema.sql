@@ -46,6 +46,8 @@ CREATE TABLE IF NOT EXISTS admin_accounts (
   email VARCHAR(160),
   department VARCHAR(120),
   profile_photo VARCHAR(255),
+  profile_photo_data BYTEA,
+  profile_photo_mime VARCHAR(64),
   employee_id VARCHAR(32)
 );
 

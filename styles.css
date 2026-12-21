@@ -2514,6 +2514,122 @@ body.admin-mode .admin-heading {
   align-items: center;
 }
 
+.admin-profile-modal {
+  display: grid;
+  gap: 16px;
+}
+
+.admin-profile-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg);
+}
+
+.admin-profile-avatar-wrap {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+}
+
+.admin-profile-avatar {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid var(--green-2);
+  background: var(--green-soft);
+}
+
+.admin-profile-summary {
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.admin-profile-summary h4 {
+  margin: 0 0 2px;
+  font-size: 18px;
+  color: var(--text);
+}
+
+.admin-profile-username {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.admin-profile-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.admin-profile-badges .publication-badge {
+  margin-bottom: 0;
+}
+
+.admin-profile-meta-pill {
+  display: inline-block;
+  padding: 2px 9px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.admin-profile-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0 0 16px;
+}
+
+.admin-profile-field {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+  min-width: 0;
+}
+
+.admin-profile-field dt {
+  margin: 0 0 3px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.admin-profile-field dd {
+  margin: 0;
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.admin-profile-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 14px;
+  margin-bottom: 8px;
+}
+
+@media (max-width: 600px) {
+  .admin-profile-grid,
+  .admin-profile-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .service-page-header {
   padding: clamp(24px, 4vw, 42px) 0 clamp(28px, 4vw, 44px);
   background:

@@ -150,17 +150,7 @@ const profilePhotoUpload = multer({
 });
 
 const staffProfilePhotoUpload = multer({
-  storage: multer.diskStorage({
-    destination: staffProfileDirectory,
-    filename: (_req, file, callback) => {
-      const extension = {
-        "image/jpeg": ".jpg",
-        "image/png": ".png",
-        "image/webp": ".webp",
-      }[file.mimetype];
-      callback(null, `staff-${crypto.randomUUID()}${extension}`);
-    },
-  }),
+  storage: multer.memoryStorage(),
   limits: { fileSize: 3 * 1024 * 1024 },
   fileFilter: (_req, file, callback) => {
     if (!["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) {
@@ -759,6 +749,12 @@ async function initializeDatabase() {
     "ALTER TABLE admin_accounts ADD COLUMN IF NOT EXISTS profile_photo VARCHAR(255)",
   );
   await pool.query(
+    "ALTER TABLE admin_accounts ADD COLUMN IF NOT EXISTS profile_photo_data BYTEA",
+  );
+  await pool.query(
+    "ALTER TABLE admin_accounts ADD COLUMN IF NOT EXISTS profile_photo_mime VARCHAR(64)",
+  );
+  await pool.query(
     "ALTER TABLE admin_accounts ADD COLUMN IF NOT EXISTS employee_id VARCHAR(32)",
   );
   await pool.query(
@@ -782,6 +778,7 @@ async function initializeDatabase() {
   await pool.query(
     "ALTER TABLE admin_accounts ALTER COLUMN is_trashed SET NOT NULL",
   );
+  await migrateLegacyStaffProfilePhotos();
   await pool.query(`
     CREATE TABLE IF NOT EXISTS system_settings (
       key TEXT PRIMARY KEY,
@@ -1833,6 +1830,88 @@ app.post(
   }),
 );
 
+const ADMIN_SELF_PROFILE_COLUMNS = `
+  id, username, role, full_name,
+  TO_CHAR(date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
+  gender, phone, email, department, profile_photo, employee_id,
+  is_active, must_change_password AS "mustChangePassword",
+  created_at, last_login_at
+`;
+
+function validateSelfProfileUpdate(body) {
+  const cleanText = (value) =>
+    typeof value === "string" ? value.trim() : "";
+  const hasControlChars = (value) => /[\u0000-\u001f\u007f]/.test(value);
+
+  const username = validateAccountUsername(body?.username);
+  if (!username) {
+    return {
+      error:
+        "Username must be 3 to 32 characters (letters, numbers, dots, underscores, or hyphens).",
+    };
+  }
+
+  const fullName = cleanText(body?.fullName);
+  if (!fullName || fullName.length > 120 || hasControlChars(fullName)) {
+    return { error: "Enter a full name of 1 to 120 characters." };
+  }
+
+  const dateOfBirth = cleanText(body?.dateOfBirth);
+  if (dateOfBirth) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateOfBirth)) {
+      return { error: "Enter a valid date of birth (YYYY-MM-DD)." };
+    }
+    const [year, month, day] = dateOfBirth.split("-").map(Number);
+    const parsedDate = new Date(Date.UTC(year, month - 1, day));
+    if (
+      parsedDate.getUTCFullYear() !== year ||
+      parsedDate.getUTCMonth() !== month - 1 ||
+      parsedDate.getUTCDate() !== day ||
+      parsedDate > new Date()
+    ) {
+      return { error: "Enter a valid date of birth not in the future." };
+    }
+  }
+
+  const gender = cleanText(body?.gender);
+  if (gender && !["Female", "Male", "Other"].includes(gender)) {
+    return { error: "Select a valid gender." };
+  }
+
+  const phone = cleanText(body?.phone);
+  if (phone.length > 32 || hasControlChars(phone)) {
+    return { error: "Phone number must be 32 characters or fewer." };
+  }
+
+  const email = cleanText(body?.email);
+  if (email) {
+    if (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return { error: "Enter a valid email address." };
+    }
+  }
+
+  const department = cleanText(body?.department);
+  if (department.length > 120 || hasControlChars(department)) {
+    return { error: "Department must be 120 characters or fewer." };
+  }
+
+  const employeeId = cleanText(body?.employeeId);
+  if (employeeId.length > 32 || hasControlChars(employeeId)) {
+    return { error: "Employee ID must be 32 characters or fewer." };
+  }
+
+  return {
+    username,
+    fullName,
+    dateOfBirth: dateOfBirth || null,
+    gender: gender || null,
+    phone: phone || null,
+    email: email || null,
+    department: department || null,
+    employeeId: employeeId || null,
+  };
+}
+
 app.get(
   "/api/auth/session",
   asyncRoute(async (req, res) => {
@@ -1840,28 +1919,177 @@ app.get(
       return res.json({ authenticated: false });
     }
     const { rows } = await pool.query(
-      `SELECT id, username, role, full_name, profile_photo, is_active, is_trashed, must_change_password
+      `SELECT ${ADMIN_SELF_PROFILE_COLUMNS}, is_trashed
        FROM admin_accounts WHERE id = $1`,
       [req.session.adminId],
     );
     const account = rows[0];
-    if (!account || !account.is_active) {
+    if (!account || !account.is_active || account.is_trashed) {
       await new Promise((resolve, reject) =>
         req.session.destroy((error) => (error ? reject(error) : resolve())),
       );
       return res.json({ authenticated: false });
     }
+    const { is_trashed: _isTrashed, ...profile } = account;
     return res.json({
       authenticated: true,
-      account: {
-        id: account.id,
-        username: account.username,
-        role: account.role,
-        full_name: account.full_name,
-        profile_photo: account.profile_photo,
-        mustChangePassword: account.must_change_password,
-      },
+      account: profile,
     });
+  }),
+);
+
+app.get(
+  "/api/auth/profile",
+  accountFromRequest,
+  requireChangedPassword,
+  asyncRoute(async (req, res) => {
+    const { rows } = await pool.query(
+      `SELECT ${ADMIN_SELF_PROFILE_COLUMNS}
+       FROM admin_accounts WHERE id = $1`,
+      [req.admin.id],
+    );
+    if (!rows[0]) {
+      return res.status(401).json({ error: "Please log in again." });
+    }
+    return res.json({ account: rows[0] });
+  }),
+);
+
+app.put(
+  "/api/auth/profile",
+  accountFromRequest,
+  requireChangedPassword,
+  asyncRoute(async (req, res) => {
+    const parsed = validateSelfProfileUpdate(req.body || {});
+    if (parsed.error) {
+      return res.status(400).json({ error: parsed.error });
+    }
+
+    const client = await pool.connect();
+    let transactionStarted = false;
+    try {
+      await client.query("BEGIN");
+      transactionStarted = true;
+      const { rows } = await client.query(
+        `UPDATE admin_accounts
+         SET username = $1,
+             full_name = $2,
+             date_of_birth = $3,
+             gender = $4,
+             phone = $5,
+             email = $6,
+             department = $7,
+             employee_id = $8
+         WHERE id = $9 AND is_active AND NOT is_trashed
+         RETURNING ${ADMIN_SELF_PROFILE_COLUMNS}`,
+        [
+          parsed.username,
+          parsed.fullName,
+          parsed.dateOfBirth,
+          parsed.gender,
+          parsed.phone,
+          parsed.email,
+          parsed.department,
+          parsed.employeeId,
+          req.admin.id,
+        ],
+      );
+      if (!rows[0]) {
+        await client.query("ROLLBACK");
+        transactionStarted = false;
+        return res.status(401).json({ error: "Please log in again." });
+      }
+      await client.query(
+        `INSERT INTO admin_audit_log (actor_id, action, target_username)
+         VALUES ($1, 'self_profile_updated', $2)`,
+        [req.admin.id, rows[0].username],
+      );
+      await client.query("COMMIT");
+      transactionStarted = false;
+      return res.json({ account: rows[0] });
+    } catch (error) {
+      if (transactionStarted) await client.query("ROLLBACK");
+      if (error.code === "23505") {
+        return res.status(409).json({ error: "That username is already in use." });
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }),
+);
+
+function legacyStaffPhotoPath(profilePhoto) {
+  if (typeof profilePhoto !== "string") return null;
+  const isLegacyUpload = profilePhoto.startsWith("/uploads/");
+  const isLegacyStaffDir = profilePhoto.startsWith("/assets/profiles image/staff/");
+  if (!isLegacyUpload && !isLegacyStaffDir) return null;
+  const filename = path.basename(profilePhoto);
+  if (filename !== profilePhoto.slice(profilePhoto.lastIndexOf("/") + 1)) return null;
+  return path.join(
+    isLegacyUpload ? uploadsDirectory : staffProfileDirectory,
+    filename,
+  );
+}
+
+async function migrateLegacyStaffProfilePhotos() {
+  const { rows } = await pool.query(
+    `SELECT id, profile_photo
+     FROM admin_accounts
+     WHERE profile_photo IS NOT NULL AND profile_photo_data IS NULL`,
+  );
+  for (const row of rows) {
+    const filePath = legacyStaffPhotoPath(row.profile_photo);
+    if (!filePath) continue;
+    try {
+      const data = await fs.promises.readFile(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const mime =
+        ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
+      await pool.query(
+        `UPDATE admin_accounts
+         SET profile_photo_data = $1,
+             profile_photo_mime = $2,
+             profile_photo = $3
+         WHERE id = $4`,
+        [data, mime, `/api/staff-profile-photo/${row.id}`, row.id],
+      );
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        console.error("Could not migrate legacy staff profile photo:", error.message);
+      }
+    }
+  }
+}
+
+app.get(
+  "/api/staff-profile-photo/:id",
+  accountFromRequest,
+  requireChangedPassword,
+  asyncRoute(async (req, res) => {
+    const accountId = req.params.id;
+    if (!/^\d+$/.test(accountId)) {
+      return res.sendStatus(400);
+    }
+    const { rows } = await pool.query(
+      `SELECT profile_photo, profile_photo_data, profile_photo_mime
+       FROM admin_accounts
+       WHERE id = $1 AND NOT is_trashed`,
+      [accountId],
+    );
+    const row = rows[0];
+    if (!row) return res.sendStatus(404);
+    res.set("Cache-Control", "no-store");
+    if (row.profile_photo_data) {
+      return res
+        .type(row.profile_photo_mime || "image/jpeg")
+        .send(row.profile_photo_data);
+    }
+    const legacyPath = legacyStaffPhotoPath(row.profile_photo);
+    if (legacyPath && fs.existsSync(legacyPath)) {
+      return res.sendFile(legacyPath);
+    }
+    return res.sendStatus(404);
   }),
 );
 
@@ -1871,52 +2099,32 @@ app.post(
   requireChangedPassword,
   staffProfilePhotoUpload.single("profilePhoto"),
   asyncRoute(async (req, res) => {
-    if (!req.file) {
+    if (!req.file || !req.file.buffer?.length) {
       return res.status(400).json({ error: "Select a profile photo to upload." });
     }
 
-    const profilePhoto = `/assets/profiles image/staff/${req.file.filename}`;
-    let rows;
-    try {
-      ({ rows } = await pool.query(
-        "UPDATE admin_accounts SET profile_photo = $1 WHERE id = $2 RETURNING profile_photo",
-        [profilePhoto, req.admin.id],
-      ));
-    } catch (error) {
-      try {
-        await fs.promises.unlink(req.file.path);
-      } catch (cleanupError) {
-        if (cleanupError.code !== "ENOENT") {
-          console.error("Could not remove failed profile photo upload:", cleanupError.message);
-        }
-      }
-      throw error;
-    }
+    const profilePhoto = `/api/staff-profile-photo/${req.admin.id}?v=${Date.now()}`;
+    const { rows } = await pool.query(
+      `UPDATE admin_accounts
+       SET profile_photo = $1,
+           profile_photo_data = $2,
+           profile_photo_mime = $3
+       WHERE id = $4
+       RETURNING profile_photo`,
+      [profilePhoto, req.file.buffer, req.file.mimetype, req.admin.id],
+    );
 
     if (!rows[0]) {
-      await fs.promises.unlink(req.file.path);
       return res.status(401).json({ error: "Please log in again." });
     }
 
-    const previousPhoto = req.admin.profile_photo;
-    if (
-      typeof previousPhoto === "string" &&
-      (previousPhoto.startsWith("/uploads/") ||
-        previousPhoto.startsWith("/assets/profiles image/staff/")) &&
-      path.basename(previousPhoto) === previousPhoto.slice(previousPhoto.lastIndexOf("/") + 1)
-    ) {
-      try {
-        await fs.promises.unlink(
-          path.join(
-            previousPhoto.startsWith("/uploads/") ? uploadsDirectory : staffProfileDirectory,
-            path.basename(previousPhoto),
-          ),
-        );
-      } catch (error) {
+    const legacyPath = legacyStaffPhotoPath(req.admin.profile_photo);
+    if (legacyPath) {
+      fs.promises.unlink(legacyPath).catch((error) => {
         if (error.code !== "ENOENT") {
           console.error("Could not remove previous profile photo:", error.message);
         }
-      }
+      });
     }
 
     return res.json({ profile_photo: rows[0].profile_photo });
@@ -2067,23 +2275,19 @@ app.post(
     const gender = String(body.gender || "").trim();
     const dateOfBirth = String(body.dateOfBirth || "").trim();
     if (!fullName || !phone || !department || !gender || !dateOfBirth) {
-      if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(400).json({
         error: "Full name, date of birth, gender, phone, and department are required.",
       });
     }
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(400).json({ error: "Enter a valid email address." });
     }
     const initialPassword = String(body.initialPassword || "");
     const initialPasswordConfirm = String(body.initialPasswordConfirm || "");
     if (initialPassword !== initialPasswordConfirm) {
-      if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(400).json({ error: "Temporary passwords do not match." });
     }
     if (!isValidPassword(initialPassword)) {
-      if (req.file) fs.unlink(req.file.path, () => {});
       return res.status(400).json({
         error: "Temporary password must contain at least 12 characters.",
       });
@@ -2110,18 +2314,38 @@ app.post(
       const sequence = countResult.rows[0].count + 1;
       const username = `${prefix}${sequence}`;
       const employeeId = `GSZ-${prefix.toUpperCase()}-${String(sequence).padStart(4, "0")}`;
-      const profilePhoto = req.file ? `/assets/profiles image/staff/${req.file.filename}` : null;
       const { rows } = await client.query(
         `INSERT INTO admin_accounts (
            username, password_hash, role, full_name, date_of_birth, gender,
-           phone, email, department, profile_photo, employee_id, must_change_password
+           phone, email, department, profile_photo_data, profile_photo_mime,
+           employee_id, must_change_password
          )
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10, $11, TRUE)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NULLIF($8, ''), $9, $10, $11, $12, TRUE)
          RETURNING id, username, role, full_name, employee_id, profile_photo,
                    is_active, is_trashed, created_at, last_login_at`,
-        [username, passwordHash, role, fullName, dateOfBirth, gender,
-         phone, email, department, profilePhoto, employeeId],
+        [
+          username,
+          passwordHash,
+          role,
+          fullName,
+          dateOfBirth,
+          gender,
+          phone,
+          email,
+          department,
+          req.file ? req.file.buffer : null,
+          req.file ? req.file.mimetype : null,
+          employeeId,
+        ],
       );
+      if (req.file) {
+        const photoUrl = `/api/staff-profile-photo/${rows[0].id}?v=${Date.now()}`;
+        await client.query(
+          "UPDATE admin_accounts SET profile_photo = $1 WHERE id = $2",
+          [photoUrl, rows[0].id],
+        );
+        rows[0].profile_photo = photoUrl;
+      }
       await client.query(
         `INSERT INTO admin_audit_log (actor_id, action, target_username)
          VALUES ($1, 'account_created', $2)`,
@@ -2134,7 +2358,6 @@ app.post(
       });
     } catch (error) {
       await client.query("ROLLBACK");
-      if (req.file) fs.unlink(req.file.path, () => {});
       if (error.code === "23505") {
         return res.status(409).json({ error: "That username already exists." });
       }
@@ -2329,9 +2552,9 @@ app.delete(
       [req.admin.id, rows[0].username],
     );
     await pool.query("DELETE FROM admin_accounts WHERE id = $1", [accountId]);
-    if (rows[0].profile_photo) {
-      const photoPath = path.join(__dirname, rows[0].profile_photo.replace(/^\//, ""));
-      fs.unlink(photoPath, () => {});
+    const legacyPath = legacyStaffPhotoPath(rows[0].profile_photo);
+    if (legacyPath) {
+      fs.unlink(legacyPath, () => {});
     }
     return res.json({ success: true });
   }),
@@ -2682,14 +2905,15 @@ app.get(
   "/api/public/manager-profile",
   asyncRoute(async (_req, res) => {
     const { rows } = await pool.query(
-      `SELECT profile_photo
+      `SELECT profile_photo, (profile_photo_data IS NOT NULL) AS has_photo_data
        FROM admin_accounts
        WHERE role = 'manager' AND is_active AND NOT is_trashed
        ORDER BY last_login_at DESC NULLS LAST, created_at ASC, id ASC
        LIMIT 1`,
     );
+    const hasPhoto = Boolean(rows[0]?.has_photo_data || rows[0]?.profile_photo);
     return res.json({
-      profile_photo: rows[0]?.profile_photo
+      profile_photo: hasPhoto
         ? "/api/public/manager-profile/photo"
         : null,
     });
@@ -2700,28 +2924,25 @@ app.get(
   "/api/public/manager-profile/photo",
   asyncRoute(async (_req, res) => {
     const { rows } = await pool.query(
-      `SELECT profile_photo
+      `SELECT profile_photo, profile_photo_data, profile_photo_mime
        FROM admin_accounts
        WHERE role = 'manager' AND is_active AND NOT is_trashed
        ORDER BY last_login_at DESC NULLS LAST, created_at ASC, id ASC
        LIMIT 1`,
     );
-    const profilePhoto = rows[0]?.profile_photo;
-    const filename =
-      typeof profilePhoto === "string" &&
-      (profilePhoto.startsWith("/uploads/") ||
-        profilePhoto.startsWith("/assets/profiles image/staff/")) &&
-      path.basename(profilePhoto) === profilePhoto.slice(profilePhoto.lastIndexOf("/") + 1)
-        ? path.basename(profilePhoto)
-        : null;
-    if (!filename) return res.sendStatus(404);
+    const row = rows[0];
+    if (!row) return res.sendStatus(404);
     res.set("Cache-Control", "no-store");
-    return res.sendFile(
-      path.join(
-        profilePhoto.startsWith("/uploads/") ? uploadsDirectory : staffProfileDirectory,
-        filename,
-      ),
-    );
+    if (row.profile_photo_data) {
+      return res
+        .type(row.profile_photo_mime || "image/jpeg")
+        .send(row.profile_photo_data);
+    }
+    const legacyPath = legacyStaffPhotoPath(row.profile_photo);
+    if (legacyPath && fs.existsSync(legacyPath)) {
+      return res.sendFile(legacyPath);
+    }
+    return res.sendStatus(404);
   }),
 );
 
@@ -5590,7 +5811,8 @@ app.get(
     }
     const { rows } = await pool.query(
       `SELECT username, role, full_name, date_of_birth, gender, phone,
-              email, department, profile_photo, employee_id
+              email, department, profile_photo, profile_photo_data,
+              profile_photo_mime, employee_id
        FROM admin_accounts WHERE id = $1 AND NOT is_trashed`,
       [accountId],
     );
@@ -5605,8 +5827,11 @@ app.get(
       finance_officer: "Finance Officer",
       tax_assessment_officer: "Tax Assessment Officer",
     }[account.role] || account.role;
-    const photo = account.profile_photo
-      ? `<img src="${escapeHtml(account.profile_photo)}" alt="Staff profile photo">`
+    const photoSrc = account.profile_photo_data
+      ? `data:${account.profile_photo_mime || "image/jpeg"};base64,${account.profile_photo_data.toString("base64")}`
+      : account.profile_photo;
+    const photo = photoSrc
+      ? `<img src="${escapeHtml(photoSrc)}" alt="Staff profile photo">`
       : `<div class="placeholder">No Photo</div>`;
     const qrPayload = JSON.stringify({
       type: "Staff Identity Card",
