@@ -178,8 +178,18 @@ const taxpayerDocumentUpload = multer({
   }),
   limits: { fileSize: 5 * 1024 * 1024 },
   fileFilter: (_req, file, callback) => {
-    if (!["image/jpeg", "image/png", "image/webp", "application/pdf"].includes(file.mimetype)) {
-      return callback(new Error("Documents must be JPG, PNG, WebP, or PDF."));
+    const allowedTypes =
+      file.fieldname === "photo"
+        ? ["image/jpeg", "image/png", "image/webp"]
+        : ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+    if (!allowedTypes.includes(file.mimetype)) {
+      const error = new Error(
+        file.fieldname === "photo"
+          ? "The taxpayer photo must be JPG, PNG, or WebP."
+          : "Documents must be JPG, PNG, WebP, or PDF.",
+      );
+      error.status = 400;
+      return callback(error);
     }
     callback(null, true);
   },
@@ -758,12 +768,6 @@ async function initializeDatabase() {
     "ALTER TABLE admin_accounts ADD COLUMN IF NOT EXISTS employee_id VARCHAR(32)",
   );
   await pool.query(
-    "ALTER TABLE taxpayers ADD COLUMN IF NOT EXISTS profile_photo_data BYTEA",
-  );
-  await pool.query(
-    "ALTER TABLE taxpayers ADD COLUMN IF NOT EXISTS profile_photo_mime VARCHAR(64)",
-  );
-  await pool.query(
     "UPDATE admin_accounts SET role = 'system_administrator' WHERE LOWER(username) = 'admin'",
   );
   await pool.query(
@@ -864,6 +868,8 @@ async function initializeDatabase() {
       tax_category VARCHAR(100) NOT NULL,
       address TEXT,
       photo_path VARCHAR(255),
+      profile_photo_data BYTEA,
+      profile_photo_mime VARCHAR(64),
       tin_document_path VARCHAR(255),
       fayda_document_path VARCHAR(255),
       kebele_document_path VARCHAR(255),
@@ -873,6 +879,13 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await pool.query(
+    "ALTER TABLE taxpayers ADD COLUMN IF NOT EXISTS profile_photo_data BYTEA",
+  );
+  await pool.query(
+    "ALTER TABLE taxpayers ADD COLUMN IF NOT EXISTS profile_photo_mime VARCHAR(64)",
+  );
+  await migrateLegacyTaxpayerProfilePhotos();
   await pool.query(
     "ALTER TABLE taxpayers ADD COLUMN IF NOT EXISTS organization_document_path VARCHAR(255)",
   );
@@ -2064,6 +2077,66 @@ async function migrateLegacyStaffProfilePhotos() {
       if (error.code !== "ENOENT") {
         console.error("Could not migrate legacy staff profile photo:", error.message);
       }
+    }
+  }
+}
+
+function legacyTaxpayerPhotoInfo(photoPath) {
+  if (typeof photoPath !== "string") return null;
+  const legacyLocations = [
+    {
+      prefix: "/assets/profiles image/taxpayers/",
+      directory: taxpayerProfileDirectory,
+    },
+    { prefix: "/uploads/", directory: uploadsDirectory },
+  ];
+  const location = legacyLocations.find(({ prefix }) =>
+    photoPath.startsWith(prefix),
+  );
+  if (!location) return null;
+  const filename = photoPath.slice(location.prefix.length);
+  if (
+    !filename ||
+    filename.includes("/") ||
+    filename.includes("\\") ||
+    path.basename(filename) !== filename
+  ) {
+    return null;
+  }
+  const mime = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+  }[path.extname(filename).toLowerCase()];
+  return mime ? { filePath: path.join(location.directory, filename), mime } : null;
+}
+
+async function migrateLegacyTaxpayerProfilePhotos() {
+  const { rows } = await pool.query(
+    `SELECT id, photo_path
+     FROM taxpayers
+     WHERE photo_path IS NOT NULL AND profile_photo_data IS NULL`,
+  );
+  for (const row of rows) {
+    const photo = legacyTaxpayerPhotoInfo(row.photo_path);
+    if (!photo) continue;
+    try {
+      const data = await fs.promises.readFile(photo.filePath);
+      await pool.query(
+        `UPDATE taxpayers
+         SET profile_photo_data = $1, profile_photo_mime = $2
+         WHERE id = $3 AND profile_photo_data IS NULL`,
+        [data, photo.mime, row.id],
+      );
+    } catch (error) {
+      if (error.code === "ENOENT") {
+        console.warn(
+          `Legacy taxpayer photo file is missing for taxpayer ${row.id}.`,
+        );
+        continue;
+      }
+      throw error;
     }
   }
 }
@@ -3715,6 +3788,10 @@ app.post(
       .map((file) => file.path);
     const cleanupUploadedFiles = () =>
       uploadedFiles.forEach((filePath) => fs.unlink(filePath, () => {}));
+    if (!req.files?.photo?.[0]) {
+      cleanupUploadedFiles();
+      return res.status(400).json({ error: "Upload the taxpayer's 3×4 photograph." });
+    }
     const required = [
       "organizationName",
       "ownerName",
@@ -3850,12 +3927,12 @@ app.post(
           classification.tax_category_name,
           String(body.address || "").trim() || null,
           filePath("photo"),
-          req.files?.photo?.[0] ? fs.readFileSync(req.files.photo[0].path) : null,
-          req.files?.photo?.[0]?.mimetype || null,
           filePath("tinDocument"),
           filePath("faydaDocument"),
           filePath("kebeleDocument"),
           filePath("organizationDocument"),
+          req.files?.photo?.[0] ? fs.readFileSync(req.files.photo[0].path) : null,
+          req.files?.photo?.[0]?.mimetype || null,
           req.admin.id,
           passwordHash,
           licenseNumber,
@@ -4118,7 +4195,8 @@ app.put(
              address = $8, photo_path = $9, tin_document_path = $10,
              fayda_document_path = $11, kebele_document_path = $12,
              organization_document_path = $13,
-             profile_photo_data = $14, profile_photo_mime = $15,
+             profile_photo_data = COALESCE($14, profile_photo_data),
+             profile_photo_mime = COALESCE($15, profile_photo_mime),
              kebele_id = $16,
              business_area_id = $17, business_condition_id = $18,
              tax_category_id = $19, business_type_id = $20, nationality = $22
@@ -5581,9 +5659,9 @@ app.get(
       `STC-${assessment.id}-${issuedAt.toISOString().slice(0, 10).replaceAll("-", "")}`;
     const qrCodeDataUrl = await QRCode.toDataURL(
       JSON.stringify({
-        type: "Tax Clearance Certificate",
+        type: "የግብር እዳ ክፍያ ማረጋገጫ",
         certificateNumber,
-        issuer: "Sawla (Mehal Ketema) Tax Center",
+        issuer: "የሳውላ ከተማ አስተዳደር፣ መሐል ከተማ ቀበሌ የግብር ማዕከል",
       }),
       {
         errorCorrectionLevel: "M",
@@ -5593,51 +5671,59 @@ app.get(
       },
     );
     const formatEtb = (amount) =>
-      `${new Intl.NumberFormat("en-ET", {
+      `${new Intl.NumberFormat("am-ET", {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
-      }).format(Number(amount) || 0)} ETB`;
+      }).format(Number(amount) || 0)} ብር`;
     const assessmentPeriods = {
-      annual: "Annual",
-      half_year: "Half-year",
-      quarter_year: "Quarter-year",
+      annual: "ዓመታዊ",
+      half_year: "ግማሽ ዓመት",
+      quarter_year: "የሩብ ዓመት",
     };
     const effectiveDate = String(
       assessment.assessment_effective_date || "",
     ).slice(0, 10);
-    const issuedDate = new Intl.DateTimeFormat("en-ET", {
+    const issuedDate = new Intl.DateTimeFormat("am-ET", {
       dateStyle: "long",
       timeStyle: "short",
       timeZone: "Africa/Addis_Ababa",
     }).format(issuedAt);
-    const taxpayerPhoto = taxpayer.profile_photo_data
-      ? `<img src="data:${escapeHtml(taxpayer.profile_photo_mime || "image/jpeg")};base64,${Buffer.from(taxpayer.profile_photo_data).toString("base64")}" alt="Taxpayer profile photo">`
-      : (() => {
-          const photoPath =
-            typeof taxpayer.photo_path === "string" &&
-            taxpayer.photo_path.startsWith("/uploads/") &&
-            path.basename(taxpayer.photo_path) ===
-              taxpayer.photo_path.slice("/uploads/".length)
-              ? taxpayer.photo_path
-              : null;
-          return photoPath
-            ? `<img src="${escapeHtml(photoPath)}" alt="Taxpayer profile photo">`
-            : `<span class="photo-placeholder">Photo unavailable</span>`;
-        })();
+    const legacyPhoto = legacyTaxpayerPhotoInfo(taxpayer.photo_path);
+    let legacyPhotoData = null;
+    if (!taxpayer.profile_photo_data && legacyPhoto) {
+      try {
+        legacyPhotoData = await fs.promises.readFile(legacyPhoto.filePath);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    const photoData = taxpayer.profile_photo_data || legacyPhotoData;
+    const photoMime =
+      taxpayer.profile_photo_mime || legacyPhoto?.mime || "image/jpeg";
+    const taxpayerPhoto = photoData
+      ? `<img src="data:${escapeHtml(photoMime)};base64,${Buffer.from(photoData).toString("base64")}" alt="የግብር ከፋይ ፎቶ">`
+      : `<span class="photo-placeholder">ፎቶ አልተገኘም</span>`;
     const totalPayable =
       Number(assessment.total_tax_payable || 0) + balanceState.penaltyAmount;
     const periodLabel =
       assessmentPeriods[assessment.assessment_period] ||
-      assessment.assessment_period ||
-      "Not recorded";
-    const assessmentDate = effectiveDate || "Not recorded";
-    const taxCategory = assessment.tax_category || taxpayer.tax_category;
+      "አልተመዘገበም";
+    const assessmentDate = effectiveDate || "አልተመዘገበም";
+    const taxCategoryNames = {
+      Trade: "ንግድ",
+      "Food and Beverage": "ምግብና መጠጥ",
+      Services: "አገልግሎት",
+      Manufacturing: "ማምረት",
+      Other: "ሌላ",
+    };
+    const taxCategoryName = assessment.tax_category || taxpayer.tax_category;
+    const taxCategory = taxCategoryNames[taxCategoryName] || taxCategoryName;
     res.type("html").send(`<!doctype html>
 <html lang="am">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>ቦላ የተቀመጠ የግብር ሂሳቦች - ${escapeHtml(taxpayer.organization_name)}</title>
+  <title>የግብር እዳ ክፍያ ማረጋገጫ - ${escapeHtml(taxpayer.organization_name)}</title>
   <style>
     *{box-sizing:border-box}
     body{margin:0;padding:32px;background:#edf2ee;color:#19352a;font-family:"Nyala","Segoe UI",Arial,sans-serif}
@@ -5659,7 +5745,7 @@ app.get(
     h1{margin:0;color:#14532d;font-family:Georgia,serif;font-size:38px;letter-spacing:.02em}
     .intro{max-width:780px;margin:14px auto 24px;color:#52675a;font-size:14px;line-height:1.7;text-align:center}
     .profile{display:grid;grid-template-columns:104px 1fr auto;align-items:center;gap:20px;margin:0 0 22px;padding:17px;border:1px solid #dce8df;border-radius:12px;background:#f8fbf9}
-    .profile-photo{width:94px;height:112px;display:grid;place-items:center;overflow:hidden;border:3px solid #fff;border-radius:8px;background:#e8f0ea;box-shadow:0 0 0 1px #cfddd2}
+    .profile-photo{width:90px;height:120px;display:grid;place-items:center;overflow:hidden;border:3px solid #fff;border-radius:8px;background:#e8f0ea;box-shadow:0 0 0 1px #cfddd2}
     .profile-photo img{width:100%;height:100%;object-fit:cover}
     .photo-placeholder{padding:8px;color:#64736a;font-size:11px;text-align:center}
     .identity h2{margin:0 0 7px;color:#19352a;font-size:21px;overflow-wrap:anywhere}
@@ -5678,17 +5764,17 @@ app.get(
     .financial strong{display:block;color:#19352a;font-size:18px}
     .financial.cleared{border-color:#b9ddc3;background:#ecfdf3}
     .financial.cleared strong{color:#14532d}
-    .footer{display:flex;justify-content:space-between;gap:24px;margin-top:28px;padding-top:15px;border-top:1px solid #dce8df;color:#52675a;font-size:11px;line-height:1.6}
+    .footer{display:grid;grid-template-columns:repeat(3,minmax(0,1fr)) 120px;align-items:center;gap:20px;margin-top:28px;padding-top:15px;border-top:1px solid #dce8df;color:#52675a;font-size:11px;line-height:1.6}
     .footer strong{color:#19352a}
     .note{margin-top:15px;color:#718077;font-size:10px;text-align:center}
     .qr-footer{display:flex;align-items:center;justify-content:center;gap:14px;margin-top:12px;padding-top:12px;border-top:1px dashed #cbd9ce;text-align:left}
     .qr-footer img{display:block;width:82px;height:82px;image-rendering:pixelated}
     .qr-copy strong{display:block;margin-bottom:4px;color:#19352a;font-size:11px}
     .qr-copy span{display:block;max-width:250px;color:#64736a;font-size:10px;line-height:1.5}
-    .stamp{position:absolute;right:40px;bottom:40px;width:120px;height:120px;display:grid;place-items:center;border:3px double #14532d;border-radius:50%;color:#14532d;font-size:9px;font-weight:800;line-height:1.2;text-align:center;transform:rotate(-5deg);opacity:0.85}
-    .stamp-inner{display:grid;place-items:center;width:80px;height:80px;border:2px solid #14532d;border-radius:50%;font-size:8px;letter-spacing:.05em}
-    .stamp-text{writing-mode:vertical-rl;text-orientation:mixed;transform:rotate(180deg)}
-    @media(max-width:700px){body{padding:10px}.certificate{padding:24px 18px;border-width:5px}.header{grid-template-columns:66px 1fr;gap:12px}.logo{width:62px;height:62px}.logo img{width:52px;height:52px}.authority strong{font-size:17px}.authority .region,.authority span:last-child{font-size:10px}.certificate-number{grid-column:1/-1;max-width:none;text-align:left}.eyebrow{margin-top:21px}h1{font-size:29px}.profile{grid-template-columns:76px 1fr;gap:12px;padding:12px}.profile-photo{width:72px;height:88px}.identity h2{font-size:17px}.status{grid-column:1/-1}.details{grid-template-columns:repeat(2,minmax(0,1fr))}.financials{grid-template-columns:1fr}.footer{flex-direction:column;gap:8px}.qr-footer{justify-content:flex-start}.qr-footer img{width:72px;height:72px}}
+    .stamp{width:112px;height:112px;display:grid;place-items:center;border:3px double #14532d;border-radius:50%;color:#14532d;font-size:9px;font-weight:800;line-height:1.2;text-align:center;transform:rotate(-5deg);opacity:0.9}
+    .stamp-inner{display:grid;place-items:center;width:82px;height:82px;border:2px solid #14532d;border-radius:50%;font-size:8px;letter-spacing:.05em}
+    .stamp-text{padding:4px;text-align:center}
+    @media(max-width:700px){body{padding:10px}.certificate{padding:24px 18px;border-width:5px}.header{grid-template-columns:66px 1fr;gap:12px}.logo{width:62px;height:62px}.logo img{width:52px;height:52px}.authority strong{font-size:17px}.authority .region,.authority span:last-child{font-size:10px}.certificate-number{grid-column:1/-1;max-width:none;text-align:left}.eyebrow{margin-top:21px}h1{font-size:29px}.profile{grid-template-columns:76px 1fr;gap:12px;padding:12px}.profile-photo{width:72px;height:96px}.identity h2{font-size:17px}.status{grid-column:1/-1}.details{grid-template-columns:repeat(2,minmax(0,1fr))}.financials{grid-template-columns:1fr}.footer{grid-template-columns:1fr;gap:8px}.stamp{justify-self:center}.qr-footer{justify-content:flex-start}.qr-footer img{width:72px;height:72px}}
     @page{size:A4 landscape;margin:12mm}
     @media print{body{padding:0;background:#fff}.certificate{max-width:none;min-height:180mm;padding:30px 38px;border-radius:0;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}.certificate:before{inset:6px}.footer{break-inside:avoid}}
   </style>
@@ -5696,73 +5782,68 @@ app.get(
 <body>
   <main class="certificate">
     <header class="header">
-      <div class="logo"><img src="/assets/images/logo.png" alt="Sawla Tax Center organization logo"></div>
+      <div class="logo"><img src="/assets/images/logo.png" alt="የሳውላ የግብር ማዕከል አርማ"></div>
       <div class="authority">
         <span class="region">የደቡብ ኢትዮጵያ ጎፋ ዞን</span>
-        <strong>የሳውላ ከተማ አካላት</strong>
-        <span>መሓል ከተማ ክብረ የግብር ምርመራ ሞክር</span>
-        <span class="document-label">የተጠቃሚ የግብር ሰነዶ</span>
+        <strong>የሳውላ ከተማ አስተዳደር</strong>
+        <span>መሐል ከተማ ቀበሌ የግብር ማዕከል</span>
+        <span class="document-label">ይፋዊ የግብር ሰነድ</span>
       </div>
       <div class="certificate-number">
-        <span>ቁጥር ቦላ</span>
+        <span>የሰርተፍኬት ቁጥር</span>
         <strong>${escapeHtml(certificateNumber)}</strong>
       </div>
     </header>
     <section class="title">
-      <p class="eyebrow">የግብር ሂሳቦች ሁኔታ</p>
-      <h1>ቦላ የተቀመጠ የግብር ሂሳቦች</h1>
-      <p class="intro">ይህ የግብር አገልግሎት መረጃ የተረፈተ የክፍል ግብር ቦላ ነው፡ የተቀመጡ የግብር ሂሳቦች እና ተገለጿዎች ሁሉንም የሞክረ ቦታ መግቦት የሚደረጉ ነው፡</p>
+      <p class="eyebrow">የግብር ሂሳብ ሁኔታ</p>
+      <h1>የግብር እዳ ክፍያ ማረጋገጫ</h1>
+      <p class="intro">ይህ ሰርተፍኬት ከዚህ በታች የተገለጸው ግብር ከፋይ ለተጠቀሰው የግምገማ ዘመን የተጣለበትን ግብርና ተያያዥ ክፍያዎች ሙሉ በሙሉ መክፈሉን ያረጋግጣል።</p>
     </section>
-    <section class="profile" aria-label="Taxpayer identity">
+    <section class="profile" aria-label="የግብር ከፋይ መለያ">
       <div class="profile-photo">${taxpayerPhoto}</div>
       <div class="identity">
-        <span class="meta-label">የተመምረቱ ድርጅት</span>
+        <span class="meta-label">የተመዘገበው ድርጅት</span>
         <h2>${escapeHtml(taxpayer.organization_name)}</h2>
-        <p><b>ቦታም / እኛ:</b> ${escapeHtml(taxpayer.owner_name)}</p>
-        <p><b>ቁጥር የተረፈተ ቁልፍ:</b> ${escapeHtml(taxpayer.tin_number)}</p>
+        <p><b>የድርጅቱ ባለቤት / ግብር ከፋይ:</b> ${escapeHtml(taxpayer.owner_name)}</p>
+        <p><b>የግብር ከፋይ መለያ ቁጥር:</b> ${escapeHtml(taxpayer.tin_number)}</p>
       </div>
       <div class="status">
-        <span>የቦላ ሁኔታ</span>
-        <strong>በሙሉ ተከፈለ</strong>
-        <small>የሞክረ ሂሳቦች አካል: 0.00 ETB</small>
+        <span>የክፍያ ሁኔታ</span>
+        <strong>ሙሉ በሙሉ ተከፍሏል</strong>
+        <small>ቀሪ ዕዳ: 0.00 ብር</small>
       </div>
     </section>
-    <div class="stamp">
-      <div class="stamp-inner">
-        <div class="stamp-text">
-          የሳውላ ከተማ አካላት<br>
-          ቦላ የተጠቃሚ ሰነዶ<br>
-          ቦታም / እኛ ቦላ
-        </div>
-      </div>
-    </div>
-    <h2 class="section-title">የክፍል ግብር ሁኔታ</h2>
-    <section class="details" aria-label="Taxpayer details">
-      <div class="detail"><span class="meta-label">ቁልፍ ቁጥር</span><strong>${escapeHtml(taxpayer.license_number || "ተገለጹ")}</strong></div>
-      <div class="detail"><span class="meta-label">የግብር ሰውይት</span><strong>${escapeHtml(taxCategory || "ተገለጹ")}</strong></div>
-      <div class="detail"><span class="meta-label">ስምምነት ስም</span><strong>${escapeHtml(taxpayer.phone || "ተገለጹ")}</strong></div>
-      <div class="detail"><span class="meta-label">ክብረ</span><strong>${escapeHtml(taxpayer.kebele || "ተገለጹ")}</strong></div>
-      <div class="detail"><span class="meta-label">አድራሻ</span><strong>${escapeHtml(taxpayer.address || "ተገለጹ")}</strong></div>
-      <div class="detail"><span class="meta-label">የክፍል ግብር ጊዜ</span><strong>${escapeHtml(periodLabel)}</strong></div>
-      <div class="detail"><span class="meta-label">የክፍል ግብር የተጀመረ ቀን</span><strong>${escapeHtml(assessmentDate)}</strong></div>
+    <h2 class="section-title">የግብር ከፋይ ዝርዝር</h2>
+    <section class="details" aria-label="የግብር ከፋይ ዝርዝር">
+      <div class="detail"><span class="meta-label">የንግድ ፈቃድ ቁጥር</span><strong>${escapeHtml(taxpayer.license_number || "አልተመዘገበም")}</strong></div>
+      <div class="detail"><span class="meta-label">የግብር ዘርፍ</span><strong>${escapeHtml(taxCategory || "አልተመዘገበም")}</strong></div>
+      <div class="detail"><span class="meta-label">ስልክ ቁጥር</span><strong>${escapeHtml(taxpayer.phone || "አልተመዘገበም")}</strong></div>
+      <div class="detail"><span class="meta-label">ቀበሌ</span><strong>${escapeHtml(taxpayer.kebele || "አልተመዘገበም")}</strong></div>
+      <div class="detail"><span class="meta-label">አድራሻ</span><strong>${escapeHtml(taxpayer.address || "አልተመዘገበም")}</strong></div>
+      <div class="detail"><span class="meta-label">የግምገማ ዘመን</span><strong>${escapeHtml(periodLabel)}</strong></div>
+      <div class="detail"><span class="meta-label">የግምገማ መጀመሪያ ቀን</span><strong>${escapeHtml(assessmentDate)}</strong></div>
     </section>
-    <h2 class="section-title">የቦላ ሁኔታ</h2>
-    <section class="financials" aria-label="Clearance payment summary">
-      <div class="financial"><span class="meta-label">የተገቢያ ጠቅላላ</span><strong>${escapeHtml(formatEtb(totalPayable))}</strong></div>
-      <div class="financial"><span class="meta-label">ተከፈላቸው መግቦት</span><strong>${escapeHtml(formatEtb(balanceState.amountPaid))}</strong></div>
-      <div class="financial cleared"><span class="meta-label">የቀሪ ሂደት</span><strong>0.00 ETB</strong></div>
+    <h2 class="section-title">የክፍያ ማጠቃለያ</h2>
+    <section class="financials" aria-label="የክፍያ ማጠቃለያ">
+      <div class="financial"><span class="meta-label">የተገመተ ጠቅላላ ግብር</span><strong>${escapeHtml(formatEtb(totalPayable))}</strong></div>
+      <div class="financial"><span class="meta-label">የተከፈለ መጠን</span><strong>${escapeHtml(formatEtb(balanceState.amountPaid))}</strong></div>
+      <div class="financial cleared"><span class="meta-label">ቀሪ ዕዳ</span><strong>0.00 ብር</strong></div>
     </section>
     <footer class="footer">
-      <div><span class="meta-label">ቀን ተረፈቷል</span><strong>${escapeHtml(issuedDate)}</strong></div>
-      <div><span class="meta-label">የዝግጁ ለክፍል</span><strong>የሳውላ (መሓል ከተማ) የግብር ሞክር</strong></div>
-      <div><span class="meta-label">ጥራት</span><strong>በመረጃ ውጤት በተለዋዋጭ የግብር ሂሳቦች አገልግሎት በመጋጠሪያ ቦታ ተረፈዋል</strong></div>
+      <div><span class="meta-label">የተሰጠበት ቀን</span><strong>${escapeHtml(issuedDate)}</strong></div>
+      <div><span class="meta-label">አውጪ ተቋም</span><strong>የሳውላ ከተማ አስተዳደር፣ መሐል ከተማ ቀበሌ የግብር ማዕከል</strong></div>
+      <div><span class="meta-label">ማስታወሻ</span><strong>ይህ ሰርተፍኬት በተሰጠበት ቀን ያለውን የግብር ሂሳብ ሁኔታ ያሳያል።</strong></div>
+      <div class="stamp" aria-label="የተቋሙ ማህተም">
+        <div class="stamp-inner">
+          <div class="stamp-text">የሳውላ ከተማ አስተዳደር<br>የግብር ማዕከል<br>ይፋዊ ማህተም</div>
+        </div>
+      </div>
     </footer>
-    <p class="note">ይህ ቦላ የተረፈተ እንዲሁም የተጠቃሚ ሂሳቦች ሁኔታ በየአሁስ ውስጥ የሞክሩ ቦታ መግቦት ተመልከቻል፡</p>
-    <section class="qr-footer" aria-label="Certificate QR code">
-      <img src="${qrCodeDataUrl}" alt="QR code containing the certificate number and issuing authority">
+    <section class="qr-footer" aria-label="የሰርተፍኬት የኪውአር ኮድ">
+      <img src="${qrCodeDataUrl}" alt="የሰርተፍኬት ቁጥርና አውጪ ተቋም የያዘ የኪውአር ኮድ">
       <div class="qr-copy">
-        <strong>ቁጥር ቦላ</strong>
-        <span>ይሞክሩት እንዲሁኑ የቦላ ቁጥር እና የዝግጁ ለክፍል፡ ይህ ቆርቆር አይደለም የተጠቃሚ የግብር ተገለጠች መረጃ ይኖርበታል፡</span>
+        <strong>የሰርተፍኬት ማጣቀሻ</strong>
+        <span>ይህን ኮድ በመቃኘት የሰርተፍኬቱን ቁጥርና አውጪ ተቋም ይመልከቱ። ኮዱ የግብር ከፋዩን የግል መረጃ አይይዝም።</span>
       </div>
     </section>
   </main>
