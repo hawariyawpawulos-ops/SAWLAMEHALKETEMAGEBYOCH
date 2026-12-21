@@ -77,9 +77,7 @@ if (isProduction && !process.env.PUBLIC_ORIGIN) {
   throw new Error("PUBLIC_ORIGIN must be configured in production.");
 }
 
-if (process.env.TRUST_PROXY === "1") {
-  app.set("trust proxy", 1);
-}
+app.set("trust proxy", 1); // Required on Render so secure cookies work behind HTTPS proxy
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -94,6 +92,11 @@ const sessionStore = new PgSessionStore({
 
 const uploadsDirectory = path.join(__dirname, "uploads");
 fs.mkdirSync(uploadsDirectory, { recursive: true });
+const profileImagesDirectory = path.join(__dirname, "assets", "profiles image");
+const staffProfileDirectory = path.join(profileImagesDirectory, "staff");
+const taxpayerProfileDirectory = path.join(profileImagesDirectory, "taxpayers");
+fs.mkdirSync(staffProfileDirectory, { recursive: true });
+fs.mkdirSync(taxpayerProfileDirectory, { recursive: true });
 const publicNewsDirectory = path.join(__dirname, "public-news");
 fs.mkdirSync(publicNewsDirectory, { recursive: true });
 const publicNewsUpload = multer({
@@ -146,9 +149,38 @@ const profilePhotoUpload = multer({
   },
 });
 
+const staffProfilePhotoUpload = multer({
+  storage: multer.diskStorage({
+    destination: staffProfileDirectory,
+    filename: (_req, file, callback) => {
+      const extension = {
+        "image/jpeg": ".jpg",
+        "image/png": ".png",
+        "image/webp": ".webp",
+      }[file.mimetype];
+      callback(null, `staff-${crypto.randomUUID()}${extension}`);
+    },
+  }),
+  limits: { fileSize: 3 * 1024 * 1024 },
+  fileFilter: (_req, file, callback) => {
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) {
+      const error = new Error("Profile photos must be JPG, PNG, or WebP.");
+      error.status = 400;
+      return callback(error);
+    }
+    callback(null, true);
+  },
+});
+
 const taxpayerDocumentUpload = multer({
   storage: multer.diskStorage({
-    destination: uploadsDirectory,
+    destination: (_req, file, callback) => {
+      if (file.fieldname === "photo") {
+        callback(null, taxpayerProfileDirectory);
+      } else {
+        callback(null, uploadsDirectory);
+      }
+    },
     filename: (_req, file, callback) => {
       const extension = path.extname(file.originalname).toLowerCase();
       callback(null, `taxpayer-${crypto.randomUUID()}${extension}`);
@@ -1837,13 +1869,13 @@ app.post(
   "/api/auth/profile-photo",
   accountFromRequest,
   requireChangedPassword,
-  profilePhotoUpload.single("profilePhoto"),
+  staffProfilePhotoUpload.single("profilePhoto"),
   asyncRoute(async (req, res) => {
     if (!req.file) {
       return res.status(400).json({ error: "Select a profile photo to upload." });
     }
 
-    const profilePhoto = `/uploads/${req.file.filename}`;
+    const profilePhoto = `/assets/profiles image/staff/${req.file.filename}`;
     let rows;
     try {
       ({ rows } = await pool.query(
@@ -1869,11 +1901,17 @@ app.post(
     const previousPhoto = req.admin.profile_photo;
     if (
       typeof previousPhoto === "string" &&
-      previousPhoto.startsWith("/uploads/") &&
-      path.basename(previousPhoto) === previousPhoto.slice("/uploads/".length)
+      (previousPhoto.startsWith("/uploads/") ||
+        previousPhoto.startsWith("/assets/profiles image/staff/")) &&
+      path.basename(previousPhoto) === previousPhoto.slice(previousPhoto.lastIndexOf("/") + 1)
     ) {
       try {
-        await fs.promises.unlink(path.join(uploadsDirectory, path.basename(previousPhoto)));
+        await fs.promises.unlink(
+          path.join(
+            previousPhoto.startsWith("/uploads/") ? uploadsDirectory : staffProfileDirectory,
+            path.basename(previousPhoto),
+          ),
+        );
       } catch (error) {
         if (error.code !== "ENOENT") {
           console.error("Could not remove previous profile photo:", error.message);
@@ -2009,7 +2047,7 @@ app.get("/api/admin/overview", requireSystemAdministrator, asyncRoute(async (_re
 app.post(
   "/api/admin/accounts",
   requireSystemAdministrator,
-  profilePhotoUpload.single("profilePhoto"),
+  staffProfilePhotoUpload.single("profilePhoto"),
   asyncRoute(async (req, res) => {
     const body = req.body || {};
     const allowedRoles = new Set([
@@ -2072,7 +2110,7 @@ app.post(
       const sequence = countResult.rows[0].count + 1;
       const username = `${prefix}${sequence}`;
       const employeeId = `GSZ-${prefix.toUpperCase()}-${String(sequence).padStart(4, "0")}`;
-      const profilePhoto = req.file ? `/uploads/${req.file.filename}` : null;
+      const profilePhoto = req.file ? `/assets/profiles image/staff/${req.file.filename}` : null;
       const { rows } = await client.query(
         `INSERT INTO admin_accounts (
            username, password_hash, role, full_name, date_of_birth, gender,
@@ -2671,13 +2709,19 @@ app.get(
     const profilePhoto = rows[0]?.profile_photo;
     const filename =
       typeof profilePhoto === "string" &&
-      profilePhoto.startsWith("/uploads/") &&
-      path.basename(profilePhoto) === profilePhoto.slice("/uploads/".length)
+      (profilePhoto.startsWith("/uploads/") ||
+        profilePhoto.startsWith("/assets/profiles image/staff/")) &&
+      path.basename(profilePhoto) === profilePhoto.slice(profilePhoto.lastIndexOf("/") + 1)
         ? path.basename(profilePhoto)
         : null;
     if (!filename) return res.sendStatus(404);
     res.set("Cache-Control", "no-store");
-    return res.sendFile(path.join(uploadsDirectory, filename));
+    return res.sendFile(
+      path.join(
+        profilePhoto.startsWith("/uploads/") ? uploadsDirectory : staffProfileDirectory,
+        filename,
+      ),
+    );
   }),
 );
 
@@ -3489,7 +3533,11 @@ app.post(
     }
     const passwordHash = await bcrypt.hash(initialPassword, 12);
     const filePath = (name) =>
-      req.files?.[name]?.[0] ? `/uploads/${req.files[name][0].filename}` : null;
+      req.files?.[name]?.[0]
+        ? name === "photo"
+          ? `/assets/profiles image/taxpayers/${req.files[name][0].filename}`
+          : `/uploads/${req.files[name][0].filename}`
+        : null;
     const client = await pool.connect();
     let transactionStarted = false;
     try {
@@ -3693,7 +3741,9 @@ app.put(
     };
     const filePath = (name, existingPath) =>
       req.files?.[name]?.[0]
-        ? `/uploads/${req.files[name][0].filename}`
+        ? name === "photo"
+          ? `/assets/profiles image/taxpayers/${req.files[name][0].filename}`
+          : `/uploads/${req.files[name][0].filename}`
         : existingPath;
     try {
       client = await pool.connect();

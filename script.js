@@ -776,18 +776,6 @@
     activity.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
-  function updateDashboardControlPosition() {
-    const header = document.querySelector("body > header");
-    if (!header) return;
-    const headerBottom = header.getBoundingClientRect().bottom;
-    document.documentElement.style.setProperty(
-      "--dashboard-controls-top",
-      `${Math.max(headerBottom + 14, 54)}px`,
-    );
-  }
-
-  window.addEventListener("resize", updateDashboardControlPosition);
-  window.addEventListener("scroll", updateDashboardControlPosition, { passive: true });
 
   function setupDashboardMenu(menu) {
     const panel = menu.querySelector(".dashboard-menu-panel");
@@ -800,39 +788,19 @@
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>';
     identity.append(closeButton);
 
-    const backdrop = document.createElement("button");
-    backdrop.className = "dashboard-menu-backdrop";
-    backdrop.type = "button";
-    backdrop.setAttribute("aria-label", "Close dashboard menu");
-    menu.insertBefore(backdrop, panel);
-
-    const updateMenuTop = () => {
-      const header = document.querySelector("body > header");
-      menu.style.setProperty(
-        "--dashboard-menu-top",
-        `${header.getBoundingClientRect().bottom}px`,
-      );
-    };
     const closeMenu = () => {
       menu.open = false;
       menu.querySelector("summary").focus({ preventScroll: true });
     };
     closeButton.addEventListener("click", closeMenu);
-    backdrop.addEventListener("click", closeMenu);
+
     menu.addEventListener("toggle", () => {
-      document.body.classList.toggle(
-        "dashboard-menu-open",
-        Boolean($(".dashboard-menu[open]")),
-      );
       if (menu.open) {
-        updateMenuTop();
         closeButton.focus({ preventScroll: true });
-      } else {
-        menu.style.removeProperty("--dashboard-menu-top");
       }
     });
-    window.addEventListener("resize", () => {
-      if (menu.open) updateMenuTop();
+    panel.querySelectorAll("button").forEach((button) => {
+      button.addEventListener("click", closeMenu);
     });
   }
 
@@ -2992,7 +2960,6 @@
     closeServiceDetailPage();
     document.body.classList.add("taxpayer-mode");
     document.body.classList.add("admin-mode");
-    updateDashboardControlPosition();
     $("#taxpayerDashboard").hidden = false;
     updateProfileMenu(
       $("#taxpayerDashboard"),
@@ -3192,7 +3159,6 @@
     modal.classList.remove("on", "is-required");
     $("#closeModal").hidden = false;
     document.body.classList.add("admin-mode");
-    updateDashboardControlPosition();
     ["adminDashboard", "managerDashboard", "financeDashboard", "registrarDashboard", "taxAssessmentDashboard"].forEach((id) => {
       showDashboardOverview($(`#${id}`));
       $(`#${id}`).hidden = true;
