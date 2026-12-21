@@ -3830,13 +3830,14 @@ app.post(
          organization_name, owner_name, tin_number, fayda_number, kebele,
          phone, tax_category, address, photo_path, tin_document_path,
          fayda_document_path, kebele_document_path, organization_document_path,
+         profile_photo_data, profile_photo_mime,
          registered_by, password_hash, license_number, must_change_password,
          daily_income, kebele_id, business_area_id, business_condition_id,
          tax_category_id, business_type_id, assessment_standard_id,
          assessment_rule_version, assessment_effective_date, nationality
        ) VALUES (
-         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,TRUE,
-         $17,$18,$19,$20,$21,$22,$23,$24,$25,$26
+         $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,TRUE,
+         $19,$20,$21,$22,$23,$24,$25,$26,$27,$28
        )
        RETURNING *`,
         [
@@ -3849,6 +3850,8 @@ app.post(
           classification.tax_category_name,
           String(body.address || "").trim() || null,
           filePath("photo"),
+          req.files?.photo?.[0] ? fs.readFileSync(req.files.photo[0].path) : null,
+          req.files?.photo?.[0]?.mimetype || null,
           filePath("tinDocument"),
           filePath("faydaDocument"),
           filePath("kebeleDocument"),
@@ -4098,6 +4101,8 @@ app.put(
         faydaDocumentPath,
         kebeleDocumentPath,
         organizationDocumentPath,
+        req.files?.photo?.[0] ? fs.readFileSync(req.files.photo[0].path) : null,
+        req.files?.photo?.[0]?.mimetype || null,
         criteria.kebeleId || null,
         criteria.businessAreaId || null,
         criteria.businessConditionId || null,
@@ -4112,12 +4117,15 @@ app.put(
              fayda_number = $4, kebele = $5, phone = $6, tax_category = $7,
              address = $8, photo_path = $9, tin_document_path = $10,
              fayda_document_path = $11, kebele_document_path = $12,
-             organization_document_path = $13, kebele_id = $14,
-             business_area_id = $15, business_condition_id = $16,
-             tax_category_id = $17, business_type_id = $18, nationality = $20
-         WHERE id = $19
+             organization_document_path = $13,
+             profile_photo_data = $14, profile_photo_mime = $15,
+             kebele_id = $16,
+             business_area_id = $17, business_condition_id = $18,
+             tax_category_id = $19, business_type_id = $20, nationality = $22
+         WHERE id = $21
          RETURNING id, organization_name, owner_name, tin_number, fayda_number,
                    nationality, kebele, phone, tax_category, address, photo_path,
+                   profile_photo_data, profile_photo_mime,
                    tin_document_path, fayda_document_path, kebele_document_path,
                    organization_document_path, status, daily_income, kebele_id,
                    business_area_id, business_condition_id, tax_category_id,
@@ -5625,14 +5633,14 @@ app.get(
     const assessmentDate = effectiveDate || "Not recorded";
     const taxCategory = assessment.tax_category || taxpayer.tax_category;
     res.type("html").send(`<!doctype html>
-<html lang="en">
+<html lang="am">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Tax Clearance Certificate - ${escapeHtml(taxpayer.organization_name)}</title>
+  <title>ቦላ የተቀመጠ የግብር ሂሳቦች - ${escapeHtml(taxpayer.organization_name)}</title>
   <style>
     *{box-sizing:border-box}
-    body{margin:0;padding:32px;background:#edf2ee;color:#19352a;font-family:Segoe UI,Arial,sans-serif}
+    body{margin:0;padding:32px;background:#edf2ee;color:#19352a;font-family:"Nyala","Segoe UI",Arial,sans-serif}
     .certificate{position:relative;max-width:1100px;margin:0 auto;padding:38px 48px;border:8px double #286344;background:#fff;box-shadow:0 18px 48px #10251c24}
     .certificate:before{position:absolute;inset:7px;border:1px solid #d3e2d7;content:"";pointer-events:none}
     .header{position:relative;display:grid;grid-template-columns:100px 1fr auto;align-items:center;gap:22px;padding-bottom:22px;border-bottom:2px solid #286344}
@@ -5677,6 +5685,9 @@ app.get(
     .qr-footer img{display:block;width:82px;height:82px;image-rendering:pixelated}
     .qr-copy strong{display:block;margin-bottom:4px;color:#19352a;font-size:11px}
     .qr-copy span{display:block;max-width:250px;color:#64736a;font-size:10px;line-height:1.5}
+    .stamp{position:absolute;right:40px;bottom:40px;width:120px;height:120px;display:grid;place-items:center;border:3px double #14532d;border-radius:50%;color:#14532d;font-size:9px;font-weight:800;line-height:1.2;text-align:center;transform:rotate(-5deg);opacity:0.85}
+    .stamp-inner{display:grid;place-items:center;width:80px;height:80px;border:2px solid #14532d;border-radius:50%;font-size:8px;letter-spacing:.05em}
+    .stamp-text{writing-mode:vertical-rl;text-orientation:mixed;transform:rotate(180deg)}
     @media(max-width:700px){body{padding:10px}.certificate{padding:24px 18px;border-width:5px}.header{grid-template-columns:66px 1fr;gap:12px}.logo{width:62px;height:62px}.logo img{width:52px;height:52px}.authority strong{font-size:17px}.authority .region,.authority span:last-child{font-size:10px}.certificate-number{grid-column:1/-1;max-width:none;text-align:left}.eyebrow{margin-top:21px}h1{font-size:29px}.profile{grid-template-columns:76px 1fr;gap:12px;padding:12px}.profile-photo{width:72px;height:88px}.identity h2{font-size:17px}.status{grid-column:1/-1}.details{grid-template-columns:repeat(2,minmax(0,1fr))}.financials{grid-template-columns:1fr}.footer{flex-direction:column;gap:8px}.qr-footer{justify-content:flex-start}.qr-footer img{width:72px;height:72px}}
     @page{size:A4 landscape;margin:12mm}
     @media print{body{padding:0;background:#fff}.certificate{max-width:none;min-height:180mm;padding:30px 38px;border-radius:0;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}.certificate:before{inset:6px}.footer{break-inside:avoid}}
@@ -5687,62 +5698,71 @@ app.get(
     <header class="header">
       <div class="logo"><img src="/assets/images/logo.png" alt="Sawla Tax Center organization logo"></div>
       <div class="authority">
-        <span class="region">South Ethiopia Gofa Zone</span>
-        <strong>Sawla City Administration</strong>
-        <span>Mehal Ketema Kebele Tax Center</span>
-        <span class="document-label">OFFICIAL TAX DOCUMENT</span>
+        <span class="region">የደቡብ ኢትዮጵያ ጎፋ ዞን</span>
+        <strong>የሳውላ ከተማ አካላት</strong>
+        <span>መሓል ከተማ ክብረ የግብር ምርመራ ሞክር</span>
+        <span class="document-label">የተጠቃሚ የግብር ሰነዶ</span>
       </div>
       <div class="certificate-number">
-        <span>Certificate number</span>
+        <span>ቁጥር ቦላ</span>
         <strong>${escapeHtml(certificateNumber)}</strong>
       </div>
     </header>
     <section class="title">
-      <p class="eyebrow">Tax account status</p>
-      <h1>Tax Clearance Certificate</h1>
-      <p class="intro">This certifies that the taxpayer identified below has paid the assessed tax and applicable charges for the stated assessment period in full as of the issue date.</p>
+      <p class="eyebrow">የግብር ሂሳቦች ሁኔታ</p>
+      <h1>ቦላ የተቀመጠ የግብር ሂሳቦች</h1>
+      <p class="intro">ይህ የግብር አገልግሎት መረጃ የተረፈተ የክፍል ግብር ቦላ ነው፡ የተቀመጡ የግብር ሂሳቦች እና ተገለጿዎች ሁሉንም የሞክረ ቦታ መግቦት የሚደረጉ ነው፡</p>
     </section>
     <section class="profile" aria-label="Taxpayer identity">
       <div class="profile-photo">${taxpayerPhoto}</div>
       <div class="identity">
-        <span class="meta-label">Registered organization</span>
+        <span class="meta-label">የተመምረቱ ድርጅት</span>
         <h2>${escapeHtml(taxpayer.organization_name)}</h2>
-        <p><b>Owner / taxpayer:</b> ${escapeHtml(taxpayer.owner_name)}</p>
-        <p><b>Tax identification number:</b> ${escapeHtml(taxpayer.tin_number)}</p>
+        <p><b>ቦታም / እኛ:</b> ${escapeHtml(taxpayer.owner_name)}</p>
+        <p><b>ቁጥር የተረፈተ ቁልፍ:</b> ${escapeHtml(taxpayer.tin_number)}</p>
       </div>
       <div class="status">
-        <span>Clearance status</span>
-        <strong>PAID IN FULL</strong>
-        <small>Verified account balance: 0.00 ETB</small>
+        <span>የቦላ ሁኔታ</span>
+        <strong>በሙሉ ተከፈለ</strong>
+        <small>የሞክረ ሂሳቦች አካል: 0.00 ETB</small>
       </div>
     </section>
-    <h2 class="section-title">Taxpayer details</h2>
+    <div class="stamp">
+      <div class="stamp-inner">
+        <div class="stamp-text">
+          የሳውላ ከተማ አካላት<br>
+          ቦላ የተጠቃሚ ሰነዶ<br>
+          ቦታም / እኛ ቦላ
+        </div>
+      </div>
+    </div>
+    <h2 class="section-title">የክፍል ግብር ሁኔታ</h2>
     <section class="details" aria-label="Taxpayer details">
-      <div class="detail"><span class="meta-label">License number</span><strong>${escapeHtml(taxpayer.license_number || "Not recorded")}</strong></div>
-      <div class="detail"><span class="meta-label">Tax category</span><strong>${escapeHtml(taxCategory || "Not recorded")}</strong></div>
-      <div class="detail"><span class="meta-label">Contact phone</span><strong>${escapeHtml(taxpayer.phone || "Not recorded")}</strong></div>
-      <div class="detail"><span class="meta-label">Kebele</span><strong>${escapeHtml(taxpayer.kebele || "Not recorded")}</strong></div>
-      <div class="detail"><span class="meta-label">Address</span><strong>${escapeHtml(taxpayer.address || "Not recorded")}</strong></div>
-      <div class="detail"><span class="meta-label">Assessment period</span><strong>${escapeHtml(periodLabel)}</strong></div>
-      <div class="detail"><span class="meta-label">Assessment effective date</span><strong>${escapeHtml(assessmentDate)}</strong></div>
+      <div class="detail"><span class="meta-label">ቁልፍ ቁጥር</span><strong>${escapeHtml(taxpayer.license_number || "ተገለጹ")}</strong></div>
+      <div class="detail"><span class="meta-label">የግብር ሰውይት</span><strong>${escapeHtml(taxCategory || "ተገለጹ")}</strong></div>
+      <div class="detail"><span class="meta-label">ስምምነት ስም</span><strong>${escapeHtml(taxpayer.phone || "ተገለጹ")}</strong></div>
+      <div class="detail"><span class="meta-label">ክብረ</span><strong>${escapeHtml(taxpayer.kebele || "ተገለጹ")}</strong></div>
+      <div class="detail"><span class="meta-label">አድራሻ</span><strong>${escapeHtml(taxpayer.address || "ተገለጹ")}</strong></div>
+      <div class="detail"><span class="meta-label">የክፍል ግብር ጊዜ</span><strong>${escapeHtml(periodLabel)}</strong></div>
+      <div class="detail"><span class="meta-label">የክፍል ግብር የተጀመረ ቀን</span><strong>${escapeHtml(assessmentDate)}</strong></div>
     </section>
-    <h2 class="section-title">Clearance summary</h2>
+    <h2 class="section-title">የቦላ ሁኔታ</h2>
     <section class="financials" aria-label="Clearance payment summary">
-      <div class="financial"><span class="meta-label">Assessed total</span><strong>${escapeHtml(formatEtb(totalPayable))}</strong></div>
-      <div class="financial"><span class="meta-label">Amount paid</span><strong>${escapeHtml(formatEtb(balanceState.amountPaid))}</strong></div>
-      <div class="financial cleared"><span class="meta-label">Outstanding balance</span><strong>0.00 ETB</strong></div>
+      <div class="financial"><span class="meta-label">የተገቢያ ጠቅላላ</span><strong>${escapeHtml(formatEtb(totalPayable))}</strong></div>
+      <div class="financial"><span class="meta-label">ተከፈላቸው መግቦት</span><strong>${escapeHtml(formatEtb(balanceState.amountPaid))}</strong></div>
+      <div class="financial cleared"><span class="meta-label">የቀሪ ሂደት</span><strong>0.00 ETB</strong></div>
     </section>
     <footer class="footer">
-      <div><span class="meta-label">Date issued</span><strong>${escapeHtml(issuedDate)}</strong></div>
-      <div><span class="meta-label">Issuing authority</span><strong>Sawla (Mehal Ketema) Tax Center</strong></div>
-      <div><span class="meta-label">Record</span><strong>Digitally issued against the current assessed tax account</strong></div>
+      <div><span class="meta-label">ቀን ተረፈቷል</span><strong>${escapeHtml(issuedDate)}</strong></div>
+      <div><span class="meta-label">የዝግጁ ለክፍል</span><strong>የሳውላ (መሓል ከተማ) የግብር ሞክር</strong></div>
+      <div><span class="meta-label">ጥራት</span><strong>በመረጃ ውጤት በተለዋዋጭ የግብር ሂሳቦች አገልግሎት በመጋጠሪያ ቦታ ተረፈዋል</strong></div>
     </footer>
-    <p class="note">This certificate reflects the taxpayer's current assessed account status on the date shown above.</p>
+    <p class="note">ይህ ቦላ የተረፈተ እንዲሁም የተጠቃሚ ሂሳቦች ሁኔታ በየአሁስ ውስጥ የሞክሩ ቦታ መግቦት ተመልከቻል፡</p>
     <section class="qr-footer" aria-label="Certificate QR code">
       <img src="${qrCodeDataUrl}" alt="QR code containing the certificate number and issuing authority">
       <div class="qr-copy">
-        <strong>Certificate reference</strong>
-        <span>Scan to read this certificate's reference number and issuing authority. This QR code does not contain taxpayer personal information.</span>
+        <strong>ቁጥር ቦላ</strong>
+        <span>ይሞክሩት እንዲሁኑ የቦላ ቁጥር እና የዝግጁ ለክፍል፡ ይህ ቆርቆር አይደለም የተጠቃሚ የግብር ተገለጠች መረጃ ይኖርበታል፡</span>
       </div>
     </section>
   </main>
